@@ -1,0 +1,669 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { useCallback, useEffect, useState } from 'react';
+import { AuthModal } from './components/AuthModal';
+import { ExamplesView } from './components/ExamplesView';
+import { FeedbackRail } from './components/FeedbackRail';
+import { Header, type AppView } from './components/Header';
+import { HistoryView } from './components/HistoryView';
+import { LeaderboardView } from './components/LeaderboardView';
+import { ManuscriptPane, type DeskTab } from './components/ManuscriptPane';
+import { useAuth } from './contexts/AuthContext';
+import { SAMPLE_HOMEWORK } from './data/samples';
+import type {
+  AssignmentType,
+  CheckResult,
+  FeedbackIssue,
+  GradeLevel,
+  HomeworkRecord,
+  IssueCategory,
+  SampleHomework,
+} from './types/homework';
+import {
+  deleteUserHomework,
+  fetchUserHomeworks,
+  saveUserHomework,
+  updateUserHomework,
+} from './utils/firestoreHistory';
+import { applySingleFix } from './utils/highlights';
+import {
+  fetchLeaderboard,
+  recordLeaderboardCheck,
+  updateLeaderboardDisplayName,
+  type LeaderboardEntry,
+} from './utils/leaderboard';
+import {
+  loadDraft,
+  loadHistory,
+  saveDraft,
+  saveHistory,
+} from './utils/storage';
+
+const DEFAULT_GRADE: GradeLevel = 'Middle School (Grades 6–8)';
+const DEFAULT_TYPE: AssignmentType = 'Essay';
+
+export default function App() {
+  const initialDraft = loadDraft();
+  const { user, authReady, resendVerification, signOut } = useAuth();
+
+  const [activeView, setActiveView] = useState<AppView>('editor');
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [verificationSent, setVerificationSent] = useState(false);
+
+  const [title, setTitle] = useState<string>(initialDraft?.title ?? '');
+  const [text, setText] = useState<string>(initialDraft?.text ?? '');
+  const [gradeLevel, setGradeLevel] = useState<GradeLevel>(
+    initialDraft?.gradeLevel ?? DEFAULT_GRADE
+  );
+  const [assignmentType, setAssignmentType] = useState<AssignmentType>(
+    initialDraft?.assignmentType ?? DEFAULT_TYPE
+  );
+
+  const [originalCheckedText, setOriginalCheckedText] = useState<string>('');
+  const [result, setResult] = useState<CheckResult | null>(null);
+  const [issues, setIssues] = useState<FeedbackIssue[]>([]);
+  const [activeRecordId, setActiveRecordId] = useState<string | null>(null);
+
+  const [deskTab, setDeskTab] = useState<DeskTab>('write');
+  const [activeFilter, setActiveFilter] = useState<'all' | IssueCategory>('all');
+  const [selectedIssueId, setSelectedIssueId] = useState<string | null>(null);
+
+  const [isChecking, setIsChecking] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
+  const [isLoadingHistory, setIsLoadingHistory] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [history, setHistory] = useState<HomeworkRecord[]>(() => loadHistory());
+  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [isLoadingLeaderboard, setIsLoadingLeaderboard] = useState(false);
+  const [leaderboardError, setLeaderboardError] = useState<string | null>(null);
+
+  const loadLeaderboard = useCallback(async () => {
+    if (!user) {
+      setLeaderboard([]);
+      setLeaderboardError(null);
+      return;
+    }
+    setIsLoadingLeaderboard(true);
+    setLeaderboardError(null);
+    try {
+      const entries = await fetchLeaderboard();
+      setLeaderboard(entries);
+    } catch (err) {
+      console.error('Failed to load leaderboard:', err);
+      setLeaderboardError('Could not load leaderboard rankings right now.');
+    } finally {
+      setIsLoadingLeaderboard(false);
+    }
+  }, [user]);
+
+  useEffect(() => {
+    if (activeView === 'leaderboard' && authReady && user) {
+      void loadLeaderboard();
+    }
+  }, [activeView, authReady, user, loadLeaderboard]);
+
+  useEffect(() => {
+    saveDraft({ title, text, gradeLevel, assignmentType });
+  }, [title, text, gradeLevel, assignmentType]);
+
+  // Persist local history when signed out; load from Firestore when signed in
+  useEffect(() => {
+    if (!authReady) return;
+    if (!user) {
+      setHistory(loadHistory());
+      setVerificationSent(false);
+      return;
+    }
+
+    let cancelled = false;
+    setIsLoadingHistory(true);
+    fetchUserHomeworks(user.uid)
+      .then((remoteRecords) => {
+        if (!cancelled) {
+          setHistory(remoteRecords);
+        }
+      })
+      .catch((err) => {
+        console.error('Failed to load cloud history:', err);
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsLoadingHistory(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user]);
+
+  useEffect(() => {
+    if (!authReady || user) return;
+    saveHistory(history);
+  }, [authReady, user, history]);
+
+  // Keep active history entry synced when user applies or ignores notes
+  const syncActiveHistory = useCallback(
+    (updatedText: string, updatedIssues: FeedbackIssue[], recordId: string | null) => {
+      if (!recordId) return;
+
+      let updatedTitle = title.trim() || 'Untitled assignment';
+      let updatedResult: (CheckResult & { issues: FeedbackIssue[] }) | null = null;
+
+      setHistory((prev) =>
+        prev.map((rec) => {
+          if (rec.id !== recordId) return rec;
+          updatedTitle = rec.title || updatedTitle;
+          updatedResult = { ...rec.result, issues: updatedIssues };
+          return {
+            ...rec,
+            currentText: updatedText,
+            result: updatedResult,
+          };
+        })
+      );
+
+      if (user && updatedResult) {
+        void updateUserHomework(user.uid, recordId, {
+          title: updatedTitle,
+          currentText: updatedText,
+          result: updatedResult,
+        }).catch((err) => {
+          console.error('Failed to update homework in Firestore:', err);
+        });
+      }
+    },
+    [title, user]
+  );
+
+  const runCheck = useCallback(
+    async (override?: {
+      text: string;
+      title: string;
+      gradeLevel: GradeLevel;
+      assignmentType: AssignmentType;
+    }) => {
+      const targetText = (override?.text ?? text).trim();
+      const targetTitle = (override?.title ?? title).trim() || 'Untitled assignment';
+      const targetGrade = override?.gradeLevel ?? gradeLevel;
+      const targetType = override?.assignmentType ?? assignmentType;
+
+      if (!targetText) {
+        setError('Please enter or paste some homework before checking.');
+        return;
+      }
+
+      setError(null);
+      setIsChecking(true);
+      setSelectedIssueId(null);
+      setActiveFilter('all');
+
+      try {
+        const response = await fetch('/api/check', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            text: targetText,
+            title: targetTitle,
+            gradeLevel: targetGrade,
+            assignmentType: targetType,
+          }),
+        });
+
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          throw new Error(data.error || 'Could not check your homework. Please try again.');
+        }
+
+        const checkedResult = data as CheckResult;
+        const normalizedIssues: FeedbackIssue[] = Array.isArray(checkedResult.issues)
+          ? checkedResult.issues.map((item) => ({
+              ...item,
+              status: item.status || 'open',
+            }))
+          : [];
+
+        const recordId = `hw-${Date.now()}`;
+        const newRecord: HomeworkRecord = {
+          id: recordId,
+          title: targetTitle,
+          gradeLevel: targetGrade,
+          assignmentType: targetType,
+          originalText: targetText,
+          currentText: targetText,
+          result: { ...checkedResult, issues: normalizedIssues },
+          checkedAt: new Date().toISOString(),
+        };
+
+        setOriginalCheckedText(targetText);
+        setText(targetText);
+        setResult({ ...checkedResult, issues: normalizedIssues });
+        setIssues(normalizedIssues);
+        setActiveRecordId(recordId);
+        setDeskTab('review');
+        setHistory((prev) => [newRecord, ...prev]);
+
+        if (user) {
+          void saveUserHomework(user.uid, newRecord).catch((err) => {
+            console.error('Failed to save homework to Firestore:', err);
+          });
+          void recordLeaderboardCheck(user, targetGrade, targetText, {
+            ...checkedResult,
+            issues: normalizedIssues,
+          })
+            .then(() => {
+              if (activeView === 'leaderboard') {
+                void loadLeaderboard();
+              }
+            })
+            .catch((err) => {
+              console.error('Failed to update leaderboard:', err);
+            });
+        }
+
+        if (normalizedIssues.length > 0) {
+          setSelectedIssueId(normalizedIssues[0].id);
+        }
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Something went wrong while checking your homework.'
+        );
+      } finally {
+        setIsChecking(false);
+      }
+    },
+    [text, title, gradeLevel, assignmentType, user, activeView, loadLeaderboard]
+  );
+
+  const handleLoadSample = useCallback(
+    (sample?: SampleHomework, autoCheck = false) => {
+      const chosen = sample ?? SAMPLE_HOMEWORK[1];
+      setActiveView('editor');
+      setTitle(chosen.title);
+      setGradeLevel(chosen.gradeLevel);
+      setAssignmentType(chosen.assignmentType);
+      setText(chosen.text);
+      setOriginalCheckedText('');
+      setResult(null);
+      setIssues([]);
+      setActiveRecordId(null);
+      setSelectedIssueId(null);
+      setError(null);
+      setDeskTab('write');
+
+      if (autoCheck) {
+        void runCheck({
+          text: chosen.text,
+          title: chosen.title,
+          gradeLevel: chosen.gradeLevel,
+          assignmentType: chosen.assignmentType,
+        });
+      }
+    },
+    [runCheck]
+  );
+
+  const handleClear = () => {
+    setTitle('');
+    setText('');
+    setOriginalCheckedText('');
+    setResult(null);
+    setIssues([]);
+    setActiveRecordId(null);
+    setSelectedIssueId(null);
+    setActiveFilter('all');
+    setError(null);
+    setDeskTab('write');
+  };
+
+  const handleTextChange = (newText: string) => {
+    setText(newText);
+    if (error) setError(null);
+  };
+
+  const handleApplyIssue = (issueId: string) => {
+    const issue = issues.find((i) => i.id === issueId);
+    if (!issue || issue.status === 'applied') return;
+
+    const updatedText = applySingleFix(text, issue);
+    const updatedIssues = issues.map((item) =>
+      item.id === issueId ? { ...item, status: 'applied' as const } : item
+    );
+
+    setText(updatedText);
+    setIssues(updatedIssues);
+    if (result) {
+      setResult({ ...result, issues: updatedIssues });
+    }
+    syncActiveHistory(updatedText, updatedIssues, activeRecordId);
+  };
+
+  const handleApplyAll = () => {
+    let nextText = text;
+    const updatedIssues = issues.map((issue) => {
+      if (issue.status !== 'open') return issue;
+      const patched = applySingleFix(nextText, issue);
+      if (patched !== nextText) {
+        nextText = patched;
+        return { ...issue, status: 'applied' as const };
+      }
+      return issue;
+    });
+
+    setText(nextText);
+    setIssues(updatedIssues);
+    if (result) {
+      setResult({ ...result, issues: updatedIssues });
+    }
+    syncActiveHistory(nextText, updatedIssues, activeRecordId);
+  };
+
+  const handleDismissIssue = (issueId: string) => {
+    const updatedIssues = issues.map((item) =>
+      item.id === issueId ? { ...item, status: 'dismissed' as const } : item
+    );
+    setIssues(updatedIssues);
+    if (result) {
+      setResult({ ...result, issues: updatedIssues });
+    }
+    syncActiveHistory(text, updatedIssues, activeRecordId);
+  };
+
+  const handleUndoDismiss = (issueId: string) => {
+    const updatedIssues = issues.map((item) =>
+      item.id === issueId ? { ...item, status: 'open' as const } : item
+    );
+    setIssues(updatedIssues);
+    if (result) {
+      setResult({ ...result, issues: updatedIssues });
+    }
+    syncActiveHistory(text, updatedIssues, activeRecordId);
+  };
+
+  const handleUseRevised = () => {
+    if (!result) return;
+    const updatedIssues = issues.map((item) =>
+      item.status === 'open' ? { ...item, status: 'applied' as const } : item
+    );
+    setText(result.revisedText);
+    setIssues(updatedIssues);
+    setResult({ ...result, issues: updatedIssues });
+    setDeskTab('write');
+    syncActiveHistory(result.revisedText, updatedIssues, activeRecordId);
+  };
+
+  const handleUploadPhoto = async (file: File) => {
+    setError(null);
+    setIsTranscribing(true);
+
+    try {
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const raw = String(reader.result || '');
+          const commaIdx = raw.indexOf(',');
+          resolve(commaIdx !== -1 ? raw.slice(commaIdx + 1) : raw);
+        };
+        reader.onerror = () => reject(new Error('Could not read the selected image file.'));
+        reader.readAsDataURL(file);
+      });
+
+      const response = await fetch('/api/transcribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageBase64: base64,
+          mimeType: file.type,
+        }),
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(data.error || 'Could not read text from the photo.');
+      }
+
+      if (data.text) {
+        setText(String(data.text));
+        setDeskTab('write');
+        setResult(null);
+        setIssues([]);
+        setOriginalCheckedText('');
+        if (!title.trim()) {
+          setTitle(file.name.replace(/\.[^.]+$/, '') || 'Scanned homework');
+        }
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Could not transcribe that photo. Please try a clearer image.'
+      );
+    } finally {
+      setIsTranscribing(false);
+    }
+  };
+
+  const handleOpenRecord = (record: HomeworkRecord) => {
+    setTitle(record.title);
+    setGradeLevel(record.gradeLevel);
+    setAssignmentType(record.assignmentType);
+    setOriginalCheckedText(record.originalText);
+    setText(record.currentText);
+    setResult(record.result);
+    setIssues(record.result.issues);
+    setActiveRecordId(record.id);
+    setActiveFilter('all');
+    setSelectedIssueId(record.result.issues[0]?.id ?? null);
+    setDeskTab('review');
+    setError(null);
+    setActiveView('editor');
+  };
+
+  const handleDeleteRecord = (id: string) => {
+    setHistory((prev) => prev.filter((item) => item.id !== id));
+    if (activeRecordId === id) {
+      setActiveRecordId(null);
+    }
+    if (user) {
+      void deleteUserHomework(user.uid, id).catch((err) => {
+        console.error('Failed to delete homework from Firestore:', err);
+      });
+    }
+  };
+
+  const handleClearAllHistory = () => {
+    const toDelete = history.map((item) => item.id);
+    setHistory([]);
+    setActiveRecordId(null);
+    if (user) {
+      for (const id of toDelete) {
+        void deleteUserHomework(user.uid, id).catch((err) => {
+          console.error('Failed to delete homework from Firestore:', err);
+        });
+      }
+    }
+  };
+
+  const handlePrimaryHeaderAction = () => {
+    if (activeView === 'editor') {
+      void runCheck();
+    } else {
+      setActiveView('editor');
+    }
+  };
+
+  const handleResendVerification = async () => {
+    try {
+      await resendVerification();
+      setVerificationSent(true);
+    } catch {
+      // Ignore transient rate limit errors
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[#F6F7FA] text-[#141922] flex flex-col">
+      <Header
+        activeView={activeView}
+        onNavigate={setActiveView}
+        onPrimaryAction={handlePrimaryHeaderAction}
+        isChecking={isChecking}
+        canCheck={Boolean(text.trim())}
+        historyCount={history.length}
+        user={user}
+        authReady={authReady}
+        onOpenSignIn={() => setAuthModalOpen(true)}
+        onSignOut={() => void signOut()}
+      />
+
+      {user && !user.emailVerified && user.providerData.some((p) => p.providerId === 'password') && (
+        <div className="border-b border-[#FDE68A] bg-[#FFFBEB] px-4 py-2.5 text-center text-xs text-[#92400E]">
+          {verificationSent ? (
+            <span>Verification link sent to {user.email}. Check your inbox.</span>
+          ) : (
+            <span>
+              Please verify your email address ({user.email}).{' '}
+              <button
+                type="button"
+                onClick={() => void handleResendVerification()}
+                className="font-semibold underline hover:text-[#78350F] cursor-pointer"
+              >
+                Resend verification link
+              </button>
+            </span>
+          )}
+        </div>
+      )}
+
+      <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+        {activeView === 'editor' && (
+          <div className="space-y-6">
+            <div className="flex flex-wrap items-baseline justify-between gap-4">
+              <div className="max-w-2xl space-y-1">
+                <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-[#141922] text-balance">
+                  Homework review desk
+                </h1>
+                <p className="text-sm text-[#5A6475]">
+                  Clear feedback on spelling, grammar, and sentence construction — written to help you learn, not just fix typos.
+                </p>
+              </div>
+              {result && (
+                <p className="text-xs text-[#64748B] tabular-nums">
+                  {issues.filter((i) => i.status === 'open').length} open{' '}
+                  {issues.filter((i) => i.status === 'open').length === 1
+                    ? 'suggestion'
+                    : 'suggestions'}{' '}
+                  · {issues.filter((i) => i.status === 'applied').length} applied
+                </p>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
+              <div className="lg:col-span-7 xl:col-span-8">
+                <ManuscriptPane
+                  title={title}
+                  onTitleChange={setTitle}
+                  gradeLevel={gradeLevel}
+                  onGradeLevelChange={setGradeLevel}
+                  assignmentType={assignmentType}
+                  onAssignmentTypeChange={setAssignmentType}
+                  text={text}
+                  onTextChange={handleTextChange}
+                  originalCheckedText={originalCheckedText}
+                  result={result}
+                  issues={issues}
+                  deskTab={deskTab}
+                  onDeskTabChange={setDeskTab}
+                  activeFilter={activeFilter}
+                  selectedIssueId={selectedIssueId}
+                  onSelectIssue={setSelectedIssueId}
+                  onCheck={() => void runCheck()}
+                  onClear={handleClear}
+                  onLoadSample={() => handleLoadSample(SAMPLE_HOMEWORK[1], false)}
+                  onUseRevised={handleUseRevised}
+                  onUploadPhoto={handleUploadPhoto}
+                  isChecking={isChecking}
+                  isTranscribing={isTranscribing}
+                  error={error}
+                />
+              </div>
+
+              <div className="lg:col-span-5 xl:col-span-4 lg:sticky lg:top-24">
+                <FeedbackRail
+                  result={result}
+                  issues={issues}
+                  isChecking={isChecking}
+                  activeFilter={activeFilter}
+                  onFilterChange={setActiveFilter}
+                  selectedIssueId={selectedIssueId}
+                  onSelectIssue={(id) => {
+                    setSelectedIssueId(id);
+                    if (deskTab === 'write' && result) {
+                      setDeskTab('review');
+                    }
+                  }}
+                  onApplyIssue={handleApplyIssue}
+                  onDismissIssue={handleDismissIssue}
+                  onUndoDismiss={handleUndoDismiss}
+                  onApplyAll={handleApplyAll}
+                  onLoadSample={() => handleLoadSample(SAMPLE_HOMEWORK[1], true)}
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {activeView === 'examples' && (
+          <ExamplesView onSelectSample={handleLoadSample} />
+        )}
+
+        {activeView === 'history' && (
+          <HistoryView
+            records={history}
+            onOpenRecord={handleOpenRecord}
+            onDeleteRecord={handleDeleteRecord}
+            onClearAll={handleClearAllHistory}
+            onStartNew={() => {
+              handleClear();
+              setActiveView('editor');
+            }}
+            signedInEmail={user?.email ?? null}
+            onOpenSignIn={() => setAuthModalOpen(true)}
+            isLoading={isLoadingHistory}
+          />
+        )}
+
+        {activeView === 'leaderboard' && (
+          <LeaderboardView
+            entries={leaderboard}
+            currentUserId={user?.uid ?? null}
+            isLoading={isLoadingLeaderboard}
+            error={leaderboardError}
+            onRefresh={() => void loadLeaderboard()}
+            onOpenSignIn={() => setAuthModalOpen(true)}
+            onStartChecking={() => setActiveView('editor')}
+            onRenameSelf={async (newName) => {
+              if (!user) return;
+              await updateLeaderboardDisplayName(user.uid, newName);
+              setLeaderboard((prev) =>
+                prev.map((entry) =>
+                  entry.userId === user.uid
+                    ? { ...entry, displayName: newName }
+                    : entry
+                )
+              );
+            }}
+          />
+        )}
+      </main>
+
+      <AuthModal open={authModalOpen} onClose={() => setAuthModalOpen(false)} />
+    </div>
+  );
+}

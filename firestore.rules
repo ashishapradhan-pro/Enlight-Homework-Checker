@@ -1,0 +1,226 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Default-deny catch-all safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Global Security Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidEmail(val) {
+      return val is string && val.size() >= 3 && val.size() <= 254 && val.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$');
+    }
+
+    function isValidGradeLevel(val) {
+      return val is string && val in [
+        'Elementary (Grades 3–5)',
+        'Middle School (Grades 6–8)',
+        'High School (Grades 9–12)',
+        'College & Beyond'
+      ];
+    }
+
+    function isValidAssignmentType(val) {
+      return val is string && val in [
+        'General',
+        'Essay',
+        'Short Answer',
+        'Book Report',
+        'Creative Story',
+        'Lab Reflection'
+      ];
+    }
+
+    // 3. Entity Validation Blueprints
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'provider', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'provider', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && data.uid == request.auth.uid
+        && isValidEmail(data.email)
+        && data.displayName is string && data.displayName.size() <= 100
+        && data.provider is string && data.provider in ['google.com', 'password', 'other']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHomeworkRecord(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'title',
+          'gradeLevel',
+          'assignmentType',
+          'originalText',
+          'currentText',
+          'result',
+          'checkedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'title',
+          'gradeLevel',
+          'assignmentType',
+          'originalText',
+          'currentText',
+          'result',
+          'checkedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && isValidGradeLevel(data.gradeLevel)
+        && isValidAssignmentType(data.assignmentType)
+        && data.originalText is string && data.originalText.size() >= 1 && data.originalText.size() <= 20000
+        && data.currentText is string && data.currentText.size() >= 1 && data.currentText.size() <= 25000
+        && data.result is map
+        && data.checkedAt is string && data.checkedAt.size() >= 1 && data.checkedAt.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLeaderboardEntry(data, userId) {
+      return data.keys().hasAll([
+          'userId',
+          'displayName',
+          'gradeLevel',
+          'checksCompleted',
+          'totalWordsChecked',
+          'totalScorePoints',
+          'averageScore',
+          'bestScore',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'displayName',
+          'gradeLevel',
+          'checksCompleted',
+          'totalWordsChecked',
+          'totalScorePoints',
+          'averageScore',
+          'bestScore',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.userId is string && data.userId == userId && data.userId == request.auth.uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
+        && isValidGradeLevel(data.gradeLevel)
+        && data.checksCompleted is int && data.checksCompleted >= 1 && data.checksCompleted <= 10000
+        && data.totalWordsChecked is int && data.totalWordsChecked >= 1 && data.totalWordsChecked <= 5000000
+        && data.totalScorePoints is int && data.totalScorePoints >= 3 && data.totalScorePoints <= 300000
+        && data.averageScore is number && data.averageScore >= 1 && data.averageScore <= 10
+        && data.bestScore is number && data.bestScore >= 1 && data.bestScore <= 10
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // 4. Private User Profile (PII isolated strictly to owner)
+    match /users/{userId}/profile/{docId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(docId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && docId == 'info'
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && docId == 'info'
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'provider', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(docId);
+    }
+
+    // 5. Student Homework History Records (owner-only CRUD + bounded list)
+    match /users/{userId}/homeworks/{homeworkId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(homeworkId);
+      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidId(homeworkId)
+        && isValidHomeworkRecord(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidId(homeworkId)
+        && isValidHomeworkRecord(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().originalText == existing().originalText
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'currentText', 'result', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(homeworkId);
+    }
+
+    // 6. Shared Student Leaderboard (no PII stored; owner-only writes with action-based updates)
+    match /leaderboard/{userId} {
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if isSignedIn() && resource.data.totalScorePoints >= 3;
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidLeaderboardEntry(incoming(), userId)
+        && incoming().checksCompleted == 1
+        && incoming().totalScorePoints <= 30
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidLeaderboardEntry(incoming(), userId)
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Record a newly checked homework submission (+1 check, +3..30 pts)
+          (
+            incoming().checksCompleted == existing().checksCompleted + 1
+            && incoming().totalScorePoints >= existing().totalScorePoints + 3
+            && incoming().totalScorePoints <= existing().totalScorePoints + 30
+            && incoming().totalWordsChecked >= existing().totalWordsChecked
+            && incoming().bestScore >= existing().bestScore
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName',
+              'gradeLevel',
+              'checksCompleted',
+              'totalWordsChecked',
+              'totalScorePoints',
+              'averageScore',
+              'bestScore',
+              'updatedAt'
+            ])
+          )
+          // Action 2: Update public leaderboard display name
+          || incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+        );
+      allow delete: if isOwner(userId) && isValidId(userId);
+    }
+  }
+}

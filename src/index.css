@@ -1,0 +1,100 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Fraunces", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #F6F7FA;
+    color: #141922;
+  }
+
+  button,
+  a,
+  select,
+  input,
+  textarea {
+    &:focus-visible {
+      outline: 2px solid #1D4ED8;
+      outline-offset: 2px;
+    }
+  }
+}
+
+.mark-spelling {
+  text-decoration-line: underline;
+  text-decoration-style: wavy;
+  text-decoration-color: #BE123C;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 3px;
+  background-color: rgba(190, 18, 60, 0.08);
+  border-radius: 3px;
+  padding: 0 2px;
+  transition: background-color 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.mark-spelling:hover,
+.mark-spelling-active {
+  background-color: rgba(190, 18, 60, 0.18);
+}
+
+.mark-grammar {
+  text-decoration-line: underline;
+  text-decoration-style: solid;
+  text-decoration-color: #B45309;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+  background-color: rgba(180, 83, 9, 0.09);
+  border-radius: 3px;
+  padding: 0 2px;
+  transition: background-color 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.mark-grammar:hover,
+.mark-grammar-active {
+  background-color: rgba(180, 83, 9, 0.2);
+}
+
+.mark-sentence {
+  text-decoration-line: underline;
+  text-decoration-style: dashed;
+  text-decoration-color: #4338CA;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 3px;
+  background-color: rgba(67, 56, 202, 0.08);
+  border-radius: 3px;
+  padding: 0 2px;
+  transition: background-color 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.mark-sentence:hover,
+.mark-sentence-active {
+  background-color: rgba(67, 56, 202, 0.18);
+}
+
+.mark-applied {
+  background-color: rgba(4, 120, 87, 0.09);
+  border-radius: 3px;
+  padding: 0 2px;
+  text-decoration: none;
+  color: #065F46;
+}
+
+.paper-textarea::placeholder {
+  color: #8892A2;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
