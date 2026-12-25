@@ -321,7 +321,23 @@ ${trimmedText}
     };
   }
 
-  const parsed = JSON.parse(rawJson);
+  const cleanedJson = rawJson
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/, "")
+    .trim();
+
+  let parsed: Record<string, any>;
+  try {
+    parsed = JSON.parse(cleanedJson) as Record<string, any>;
+  } catch (parseErr) {
+    console.error("[runHomeworkCheck] Invalid JSON from model:", parseErr, rawJson.slice(0, 300));
+    return {
+      status: 502,
+      body: {
+        error: "The feedback response was incomplete. Please click Check Homework again.",
+      },
+    };
+  }
 
   const issues = Array.isArray(parsed.issues)
     ? parsed.issues.map((issue: Record<string, unknown>, idx: number) => ({

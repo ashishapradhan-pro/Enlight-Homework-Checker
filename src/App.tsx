@@ -65,10 +65,38 @@ async function postJsonWithRetry(
       });
       window.clearTimeout(timeoutId);
 
-      const data = (await response.json().catch(() => ({}))) as Record<
-        string,
-        unknown
-      >;
+      const contentType = response.headers.get('content-type') || '';
+      let data: Record<string, unknown> = {};
+      if (contentType.includes('application/json')) {
+        data = (await response.json().catch(() => ({}))) as Record<
+          string,
+          unknown
+        >;
+      } else {
+        const rawText = (await response.text().catch(() => '')).trim();
+        if (!response.ok) {
+          if (response.status === 504 || response.status === 408) {
+            data = {
+              error: `The server timed out (HTTP ${response.status}). Please try again.`,
+            };
+          } else if (response.status === 404) {
+            data = {
+              error: `API route not found (HTTP 404) at ${url}. Please make sure the latest build is deployed.`,
+            };
+          } else {
+            const snippet = rawText
+              .replace(/<[^>]+>/g, ' ')
+              .replace(/\s+/g, ' ')
+              .trim()
+              .slice(0, 120);
+            data = {
+              error: snippet
+                ? `Server error (HTTP ${response.status}): ${snippet}`
+                : `Server error (HTTP ${response.status}). Please try again.`,
+            };
+          }
+        }
+      }
 
       // Retry once on transient gateway/server timeouts
       if (
