@@ -333,6 +333,7 @@ export function ManuscriptPane({
               value={text}
               onChange={(e) => onTextChange(e.target.value)}
               onKeyDown={handleKeyDown}
+              spellCheck={false}
               placeholder="Paste or type your homework here — or drop up to 6 photos of handwritten pages to scan them instantly."
               aria-label="Homework text"
               rows={13}

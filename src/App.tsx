@@ -46,6 +46,63 @@ import {
 const DEFAULT_GRADE: GradeLevel = 'Middle School (Grades 6–8)';
 const DEFAULT_TYPE: AssignmentType = 'Essay';
 
+async function postJsonWithRetry(
+  url: string,
+  payload: unknown,
+  retries = 1
+): Promise<{ ok: boolean; status: number; data: Record<string, unknown> }> {
+  let lastError: unknown;
+
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 50000);
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+      window.clearTimeout(timeoutId);
+
+      const data = (await response.json().catch(() => ({}))) as Record<
+        string,
+        unknown
+      >;
+
+      // Retry once on transient gateway/server timeouts
+      if (
+        !response.ok &&
+        (response.status === 502 ||
+          response.status === 503 ||
+          response.status === 504) &&
+        attempt < retries
+      ) {
+        await new Promise((r) => setTimeout(r, 700));
+        continue;
+      }
+
+      return { ok: response.ok, status: response.status, data };
+    } catch (err) {
+      window.clearTimeout(timeoutId);
+      lastError = err;
+      if (attempt < retries) {
+        await new Promise((r) => setTimeout(r, 700));
+        continue;
+      }
+    }
+  }
+
+  if (lastError instanceof DOMException && lastError.name === 'AbortError') {
+    throw new Error(
+      'The request took too long to finish. Please try again with a slightly shorter draft.'
+    );
+  }
+  throw new Error(
+    'Could not connect to the feedback server. Please check your internet connection and try again.'
+  );
+}
+
 export default function App() {
   const { user, authReady, resendVerification, signOut } = useAuth();
 
@@ -227,23 +284,20 @@ export default function App() {
       setActiveFilter('all');
 
       try {
-        const response = await fetch('/api/check', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            text: targetText,
-            title: targetTitle,
-            gradeLevel: targetGrade,
-            assignmentType: targetType,
-          }),
+        const { ok, data } = await postJsonWithRetry('/api/check', {
+          text: targetText,
+          title: targetTitle,
+          gradeLevel: targetGrade,
+          assignmentType: targetType,
         });
 
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok) {
-          throw new Error(data.error || 'Could not check your homework. Please try again.');
+        if (!ok) {
+          throw new Error(
+            String(data.error || 'Could not check your homework. Please try again.')
+          );
         }
 
-        const checkedResult = data as CheckResult;
+        const checkedResult = data as unknown as CheckResult;
         const normalizedIssues: FeedbackIssue[] = Array.isArray(checkedResult.issues)
           ? checkedResult.issues.map((item) => ({
               ...item,
@@ -447,18 +501,13 @@ export default function App() {
       const results = await Promise.all(
         batch.map(async (file, index) => {
           const compressed = await compressPhotoForOcr(file);
-          const response = await fetch('/api/transcribe', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              imageBase64: compressed.base64,
-              mimeType: compressed.mimeType,
-            }),
+          const { ok, data } = await postJsonWithRetry('/api/transcribe', {
+            imageBase64: compressed.base64,
+            mimeType: compressed.mimeType,
           });
-          const data = await response.json().catch(() => ({}));
-          if (!response.ok) {
+          if (!ok) {
             throw new Error(
-              data.error || `Could not read text from photo ${index + 1}.`
+              String(data.error || `Could not read text from photo ${index + 1}.`)
             );
           }
           completed += 1;

@@ -6,9 +6,11 @@ interface ApiRequest extends IncomingMessage {
   body?: Record<string, unknown> | string;
 }
 
-interface ApiResponse extends ServerResponse {
-  status: (code: number) => ApiResponse;
-  json: (data: unknown) => ApiResponse;
+function sendJson(res: ServerResponse, statusCode: number, data: unknown) {
+  res.statusCode = statusCode;
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.setHeader("Cache-Control", "no-store");
+  res.end(JSON.stringify(data));
 }
 
 async function parseBody(req: ApiRequest): Promise<Record<string, unknown>> {
@@ -24,19 +26,25 @@ async function parseBody(req: ApiRequest): Promise<Record<string, unknown>> {
   return raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
 }
 
-export default async function handler(req: ApiRequest, res: ApiResponse) {
+export default async function handler(req: ApiRequest, res: ServerResponse) {
+  if (req.method === "OPTIONS") {
+    res.statusCode = 204;
+    res.end();
+    return;
+  }
+
   if (req.method !== "POST") {
-    res.status(405).json({ error: "Method not allowed" });
+    sendJson(res, 405, { error: "Method not allowed" });
     return;
   }
 
   try {
     const body = await parseBody(req);
     const result = await runHomeworkTranscribe(body);
-    res.status(result.status).json(result.body);
+    sendJson(res, result.status, result.body);
   } catch (err) {
     console.error("[POST /api/transcribe]", err);
     const mapped = mapGeminiError(err);
-    res.status(mapped.status).json({ error: mapped.message });
+    sendJson(res, mapped.status, { error: mapped.message });
   }
 }
