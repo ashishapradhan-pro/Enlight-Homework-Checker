@@ -30,6 +30,7 @@ import {
   updateUserHomework,
 } from './utils/firestoreHistory';
 import { applySingleFix } from './utils/highlights';
+import { compressPhotoForOcr } from './utils/imageCompress';
 import {
   fetchLeaderboard,
   recordLeaderboardCheck,
@@ -68,6 +69,10 @@ export default function App() {
 
   const [isChecking, setIsChecking] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
+  const [scanProgress, setScanProgress] = useState<{
+    done: number;
+    total: number;
+  } | null>(null);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -417,54 +422,83 @@ export default function App() {
     syncActiveHistory(result.revisedText, updatedIssues, activeRecordId);
   };
 
-  const handleUploadPhoto = async (file: File) => {
-    setError(null);
+  const handleUploadPhotos = async (incomingFiles: File[]) => {
+    const allowed = new Set(['image/png', 'image/jpeg', 'image/webp']);
+    const validFiles = incomingFiles.filter((f) => allowed.has(f.type));
+    if (validFiles.length === 0) {
+      setError('Please select PNG, JPG, or WebP homework photos.');
+      return;
+    }
+
+    const MAX_PHOTOS = 6;
+    const batch = validFiles.slice(0, MAX_PHOTOS);
+    if (validFiles.length > MAX_PHOTOS) {
+      setError(`Scanning the first ${MAX_PHOTOS} photos at a time for speed.`);
+    } else {
+      setError(null);
+    }
+
     setIsTranscribing(true);
+    setScanProgress({ done: 0, total: batch.length });
+    setDeskTab('write');
 
     try {
-      const base64 = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-          const raw = String(reader.result || '');
-          const commaIdx = raw.indexOf(',');
-          resolve(commaIdx !== -1 ? raw.slice(commaIdx + 1) : raw);
-        };
-        reader.onerror = () => reject(new Error('Could not read the selected image file.'));
-        reader.readAsDataURL(file);
-      });
+      let completed = 0;
+      const results = await Promise.all(
+        batch.map(async (file, index) => {
+          const compressed = await compressPhotoForOcr(file);
+          const response = await fetch('/api/transcribe', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              imageBase64: compressed.base64,
+              mimeType: compressed.mimeType,
+            }),
+          });
+          const data = await response.json().catch(() => ({}));
+          if (!response.ok) {
+            throw new Error(
+              data.error || `Could not read text from photo ${index + 1}.`
+            );
+          }
+          completed += 1;
+          setScanProgress({ done: completed, total: batch.length });
+          return String(data.text || '').trim();
+        })
+      );
 
-      const response = await fetch('/api/transcribe', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          imageBase64: base64,
-          mimeType: file.type,
-        }),
-      });
-
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        throw new Error(data.error || 'Could not read text from the photo.');
+      const combinedPages = results.filter(Boolean).join('\n\n');
+      if (!combinedPages) {
+        throw new Error('Could not find readable text in the selected photos.');
       }
 
-      if (data.text) {
-        setText(String(data.text));
-        setDeskTab('write');
-        setResult(null);
-        setIssues([]);
-        setOriginalCheckedText('');
-        if (!title.trim()) {
-          setTitle(file.name.replace(/\.[^.]+$/, '') || 'Scanned homework');
-        }
+      setText((prev) => {
+        const trimmedPrev = prev.trim();
+        const next = trimmedPrev
+          ? `${trimmedPrev}\n\n${combinedPages}`
+          : combinedPages;
+        return next.slice(0, 20000);
+      });
+      setResult(null);
+      setIssues([]);
+      setOriginalCheckedText('');
+
+      if (!title.trim()) {
+        setTitle(
+          batch.length > 1
+            ? `Scanned homework (${batch.length} pages)`
+            : batch[0].name.replace(/\.[^.]+$/, '') || 'Scanned homework'
+        );
       }
     } catch (err) {
       setError(
         err instanceof Error
           ? err.message
-          : 'Could not transcribe that photo. Please try a clearer image.'
+          : 'Could not transcribe those photos. Please try clearer images.'
       );
     } finally {
       setIsTranscribing(false);
+      setScanProgress(null);
     }
   };
 
@@ -625,9 +659,10 @@ export default function App() {
                   onClear={handleClear}
                   onLoadSample={() => handleLoadSample(SAMPLE_HOMEWORK[1], false)}
                   onUseRevised={handleUseRevised}
-                  onUploadPhoto={handleUploadPhoto}
+                  onUploadPhotos={handleUploadPhotos}
                   isChecking={isChecking}
                   isTranscribing={isTranscribing}
+                  scanProgress={scanProgress}
                   error={error}
                 />
               </div>

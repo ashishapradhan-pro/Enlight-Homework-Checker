@@ -414,7 +414,7 @@ export async function runHomeworkTranscribe(payload: Record<string, unknown>) {
   }
 
   const interaction = await getClient().interactions.create({
-    model: "gemini-helium",
+    model: "gemini-3.5-flash-lite",
     input: [
       {
         type: "image",
@@ -423,11 +423,11 @@ export async function runHomeworkTranscribe(payload: Record<string, unknown>) {
       },
       {
         type: "text",
-        text: "Transcribe the student's written homework from this image as faithfully as possible, keeping EVERY original spelling mistake, grammar error, punctuation choice, and paragraph break exactly as written so a homework checker can review it. Return only the transcribed plain text with no extra commentary.",
+        text: "Transcribe the written text in this photo verbatim. Keep every original spelling mistake, grammar error, punctuation mark, and paragraph break exactly as written. Return only the plain text.",
       },
     ],
     generation_config: {
-      thinking_level: "low",
+      thinking_level: "minimal",
     },
     store: false,
   });

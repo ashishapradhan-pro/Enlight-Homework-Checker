@@ -58,9 +58,10 @@ interface ManuscriptPaneProps {
   onClear: () => void;
   onLoadSample: () => void;
   onUseRevised: () => void;
-  onUploadPhoto: (file: File) => Promise<void>;
+  onUploadPhotos: (files: File[]) => Promise<void>;
   isChecking: boolean;
   isTranscribing: boolean;
+  scanProgress: { done: number; total: number } | null;
   error: string | null;
 }
 
@@ -85,12 +86,14 @@ export function ManuscriptPane({
   onClear,
   onLoadSample,
   onUseRevised,
-  onUploadPhoto,
+  onUploadPhotos,
   isChecking,
   isTranscribing,
+  scanProgress,
   error,
 }: ManuscriptPaneProps) {
   const [copied, setCopied] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
   const txtInputRef = useRef<HTMLInputElement | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -138,12 +141,24 @@ export function ManuscriptPane({
   };
 
   const handlePhotoFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const files = Array.from(e.target.files ?? []);
+    if (files.length === 0) return;
     try {
-      await onUploadPhoto(file);
+      await onUploadPhotos(files);
     } finally {
       e.target.value = '';
+    }
+  };
+
+  const handleDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragging(false);
+    if (isTranscribing) return;
+    const files = Array.from(e.dataTransfer.files).filter((f) =>
+      ['image/png', 'image/jpeg', 'image/webp'].includes(f.type)
+    );
+    if (files.length > 0) {
+      await onUploadPhotos(files);
     }
   };
 
@@ -255,6 +270,7 @@ export function ManuscriptPane({
               ref={photoInputRef}
               type="file"
               accept="image/png,image/jpeg,image/webp"
+              multiple
               className="hidden"
               onChange={handlePhotoFile}
             />
@@ -269,7 +285,11 @@ export function ManuscriptPane({
               ) : (
                 <Camera className="h-3.5 w-3.5" aria-hidden="true" />
               )}
-              {isTranscribing ? 'Reading photo…' : 'Scan photo'}
+              {isTranscribing
+                ? scanProgress && scanProgress.total > 1
+                  ? `Reading ${scanProgress.done}/${scanProgress.total}…`
+                  : 'Reading photo…'
+                : 'Scan photos'}
             </button>
           </div>
         </div>
@@ -286,14 +306,34 @@ export function ManuscriptPane({
       )}
 
       {/* Main Writing Surface */}
-      <div className="min-h-[420px] flex-1 px-5 py-6 sm:px-7">
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          if (!isDragging) setIsDragging(true);
+        }}
+        onDragLeave={() => setIsDragging(false)}
+        onDrop={(e) => void handleDrop(e)}
+        className={`min-h-[420px] flex-1 px-5 py-6 sm:px-7 transition-colors ${
+          isDragging ? 'bg-[#EFF6FF]/60 ring-2 ring-inset ring-[#1D4ED8]/40' : ''
+        }`}
+      >
         {deskTab === 'write' && (
           <div className="flex h-full flex-col">
+            {isTranscribing && scanProgress && (
+              <div className="mb-4 flex items-center gap-2.5 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-3.5 py-2.5 text-xs font-medium text-[#1E3A8A]">
+                <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" aria-hidden="true" />
+                <span>
+                  {scanProgress.total > 1
+                    ? `Reading ${scanProgress.total} photos in parallel (${scanProgress.done} of ${scanProgress.total} done)…`
+                    : 'Reading your photo…'}
+                </span>
+              </div>
+            )}
             <textarea
               value={text}
               onChange={(e) => onTextChange(e.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder="Paste or type your homework paragraph, essay, or short answer here. You can also import a .txt file or scan a photo of handwritten work."
+              placeholder="Paste or type your homework here — or drop up to 6 photos of handwritten pages to scan them instantly."
               aria-label="Homework text"
               rows={13}
               className="paper-textarea w-full flex-1 resize-y bg-transparent font-display text-[19px] leading-[1.82] text-[#1A202C] focus:outline-none"
