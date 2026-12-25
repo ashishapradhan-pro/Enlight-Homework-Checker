@@ -27,6 +27,56 @@ export interface LeaderboardEntry {
   bestScore: number;
 }
 
+export type RankTierName = 'Beginner' | 'Intermediate' | 'Advanced' | 'Expert';
+
+export interface RankTierDefinition {
+  name: RankTierName;
+  min: number;
+  max: number | null;
+  rangeLabel: string;
+}
+
+export const RANK_TIERS: RankTierDefinition[] = [
+  { name: 'Beginner', min: 0, max: 2500, rangeLabel: '0–2,500 pts' },
+  { name: 'Intermediate', min: 2501, max: 5000, rangeLabel: '2,501–5,000 pts' },
+  { name: 'Advanced', min: 5001, max: 10000, rangeLabel: '5,001–10,000 pts' },
+  { name: 'Expert', min: 10001, max: null, rangeLabel: '10,001+ pts' },
+];
+
+export function getRankTier(points: number): {
+  current: RankTierDefinition;
+  next: RankTierDefinition | null;
+  progressPct: number;
+} {
+  const safePts = Math.max(0, points);
+  if (safePts >= 10001) {
+    return { current: RANK_TIERS[3], next: null, progressPct: 100 };
+  }
+  if (safePts >= 5001) {
+    const pct = Math.min(100, Math.max(2, Math.round(((safePts - 5000) / 5001) * 100)));
+    return { current: RANK_TIERS[2], next: RANK_TIERS[3], progressPct: pct };
+  }
+  if (safePts >= 2501) {
+    const pct = Math.min(100, Math.max(2, Math.round(((safePts - 2500) / 2501) * 100)));
+    return { current: RANK_TIERS[1], next: RANK_TIERS[2], progressPct: pct };
+  }
+  const pct =
+    safePts === 0
+      ? 0
+      : Math.min(100, Math.max(2, Math.round((safePts / 2501) * 100)));
+  return { current: RANK_TIERS[0], next: RANK_TIERS[1], progressPct: pct };
+}
+
+export function getInitials(name: string): string {
+  const parts = name
+    .trim()
+    .split(/[\s._-]+/)
+    .filter(Boolean);
+  if (parts.length === 0) return 'S';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[1][0]).toUpperCase();
+}
+
 const LEADERBOARD_COLLECTION = 'leaderboard';
 
 /**
