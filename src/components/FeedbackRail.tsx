@@ -177,7 +177,7 @@ export function FeedbackRail({
             Try a sample homework paragraph
           </button>
           <p className="text-center text-xs text-[#64748B]">
-            Your drafts and past checks stay saved privately in this browser.
+            Your drafts and checked homework stay saved privately to your account.
           </p>
         </div>
       </aside>

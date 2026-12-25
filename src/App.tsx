@@ -5,6 +5,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { AuthModal } from './components/AuthModal';
+import { AuthScreen } from './components/AuthScreen';
 import { ExamplesView } from './components/ExamplesView';
 import { FeedbackRail } from './components/FeedbackRail';
 import { Header, type AppView } from './components/Header';
@@ -36,31 +37,25 @@ import {
   type LeaderboardEntry,
 } from './utils/leaderboard';
 import {
-  loadDraft,
-  loadHistory,
-  saveDraft,
-  saveHistory,
+  clearLegacyStorage,
+  loadUserDraft,
+  saveUserDraft,
 } from './utils/storage';
 
 const DEFAULT_GRADE: GradeLevel = 'Middle School (Grades 6–8)';
 const DEFAULT_TYPE: AssignmentType = 'Essay';
 
 export default function App() {
-  const initialDraft = loadDraft();
   const { user, authReady, resendVerification, signOut } = useAuth();
 
   const [activeView, setActiveView] = useState<AppView>('editor');
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [verificationSent, setVerificationSent] = useState(false);
 
-  const [title, setTitle] = useState<string>(initialDraft?.title ?? '');
-  const [text, setText] = useState<string>(initialDraft?.text ?? '');
-  const [gradeLevel, setGradeLevel] = useState<GradeLevel>(
-    initialDraft?.gradeLevel ?? DEFAULT_GRADE
-  );
-  const [assignmentType, setAssignmentType] = useState<AssignmentType>(
-    initialDraft?.assignmentType ?? DEFAULT_TYPE
-  );
+  const [title, setTitle] = useState<string>('');
+  const [text, setText] = useState<string>('');
+  const [gradeLevel, setGradeLevel] = useState<GradeLevel>(DEFAULT_GRADE);
+  const [assignmentType, setAssignmentType] = useState<AssignmentType>(DEFAULT_TYPE);
 
   const [originalCheckedText, setOriginalCheckedText] = useState<string>('');
   const [result, setResult] = useState<CheckResult | null>(null);
@@ -76,7 +71,7 @@ export default function App() {
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [history, setHistory] = useState<HomeworkRecord[]>(() => loadHistory());
+  const [history, setHistory] = useState<HomeworkRecord[]>([]);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
   const [isLoadingLeaderboard, setIsLoadingLeaderboard] = useState(false);
   const [leaderboardError, setLeaderboardError] = useState<string | null>(null);
@@ -106,17 +101,46 @@ export default function App() {
     }
   }, [activeView, authReady, user, loadLeaderboard]);
 
+  // Remove any old unauthenticated global draft/history keys from localStorage once
   useEffect(() => {
-    saveDraft({ title, text, gradeLevel, assignmentType });
-  }, [title, text, gradeLevel, assignmentType]);
+    clearLegacyStorage();
+  }, []);
 
-  // Persist local history when signed out; load from Firestore when signed in
+  // Save draft strictly scoped to the currently signed-in user's UID
+  useEffect(() => {
+    if (!authReady || !user) return;
+    saveUserDraft(user.uid, { title, text, gradeLevel, assignmentType });
+  }, [authReady, user, title, text, gradeLevel, assignmentType]);
+
+  // Load user-scoped draft and Firestore history on sign-in; clear everything on sign-out
   useEffect(() => {
     if (!authReady) return;
     if (!user) {
-      setHistory(loadHistory());
+      setTitle('');
+      setText('');
+      setGradeLevel(DEFAULT_GRADE);
+      setAssignmentType(DEFAULT_TYPE);
+      setOriginalCheckedText('');
+      setResult(null);
+      setIssues([]);
+      setActiveRecordId(null);
+      setSelectedIssueId(null);
+      setActiveFilter('all');
+      setDeskTab('write');
+      setError(null);
+      setHistory([]);
+      setLeaderboard([]);
       setVerificationSent(false);
+      setActiveView('editor');
       return;
+    }
+
+    const userDraft = loadUserDraft(user.uid);
+    if (userDraft) {
+      setTitle(userDraft.title);
+      setText(userDraft.text);
+      setGradeLevel(userDraft.gradeLevel);
+      setAssignmentType(userDraft.assignmentType);
     }
 
     let cancelled = false;
@@ -140,11 +164,6 @@ export default function App() {
       cancelled = true;
     };
   }, [authReady, user]);
-
-  useEffect(() => {
-    if (!authReady || user) return;
-    saveHistory(history);
-  }, [authReady, user, history]);
 
   // Keep active history entry synced when user applies or ignores notes
   const syncActiveHistory = useCallback(
@@ -506,6 +525,25 @@ export default function App() {
       // Ignore transient rate limit errors
     }
   };
+
+  if (!authReady) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#F6F7FA]">
+        <div className="flex flex-col items-center gap-3">
+          <img
+            src="/assets/aistudio/ENLIGHT_logo_500_X_500_c36d7e1c.png"
+            alt="Enlight logo"
+            className="h-12 w-12 rounded-full object-contain"
+          />
+          <p className="text-xs font-medium text-[#64748B]">Loading…</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <AuthScreen />;
+  }
 
   return (
     <div className="min-h-screen bg-[#F6F7FA] text-[#141922] flex flex-col">
